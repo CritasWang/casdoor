@@ -1,0 +1,4 @@
+# Patch image: official Casdoor 3.83.0 with the Lark-syncer open_id dedup fix.
+# Only the backend `server` binary is replaced; frontend (/web) and conf stay as official.
+FROM casbin/casdoor:3.83.0
+COPY --chown=casdoor:casdoor server_larkfix /server
