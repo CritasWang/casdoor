@@ -338,9 +338,18 @@ func (p *LarkSyncerProvider) getLarkUsers() ([]*OriginalUser, error) {
 		}
 
 		for _, user := range users {
-			// Deduplicate users by user_id
-			if _, exists := userMap[user.UserId]; !exists {
-				userMap[user.UserId] = user
+			// Deduplicate by open_id: Feishu/Lark does not return user_id without
+			// extra permission, so user_id is often empty, which would collapse all
+			// users into a single map entry. open_id is always present.
+			key := user.OpenId
+			if key == "" {
+				key = user.UnionId
+			}
+			if key == "" {
+				key = user.UserId
+			}
+			if _, exists := userMap[key]; !exists {
+				userMap[key] = user
 			}
 		}
 	}
@@ -357,17 +366,20 @@ func (p *LarkSyncerProvider) getLarkUsers() ([]*OriginalUser, error) {
 
 // larkUserToOriginalUser converts Lark user to Casdoor OriginalUser
 func (p *LarkSyncerProvider) larkUserToOriginalUser(larkUser *LarkUser) *OriginalUser {
-	// Use user_id as name, fallback to union_id or open_id
-	userName := larkUser.UserId
-	if userName == "" && larkUser.UnionId != "" {
-		userName = larkUser.UnionId
+	// Prefer open_id (always returned) for identity fields. user_id is often empty
+	// because Feishu/Lark requires extra permission to return it; union_id as fallback.
+	larkId := larkUser.OpenId
+	if larkId == "" {
+		larkId = larkUser.UnionId
 	}
-	if userName == "" && larkUser.OpenId != "" {
-		userName = larkUser.OpenId
+	if larkId == "" {
+		larkId = larkUser.UserId
 	}
 
+	userName := larkId
+
 	user := &OriginalUser{
-		Id:          larkUser.UserId,
+		Id:          larkId,
 		Name:        userName,
 		DisplayName: larkUser.Name,
 		Email:       larkUser.Email,
@@ -376,7 +388,7 @@ func (p *LarkSyncerProvider) larkUserToOriginalUser(larkUser *LarkUser) *Origina
 		Address:     []string{},
 		Properties:  map[string]string{},
 		Groups:      []string{},
-		Lark:        larkUser.UserId, // Link Lark provider account
+		Lark:        larkUser.OpenId, // Link Lark provider account by open_id
 	}
 
 	// Set avatar if available
