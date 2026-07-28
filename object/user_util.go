@@ -164,6 +164,19 @@ func GetUserByFieldsForSharedApp(application *Application, organization string, 
 	return nil, nil
 }
 
+// GetOrganizationsByDefaultApplication returns all organizations that use the
+// given application as their default application. It is used to resolve users
+// across organizations when logging in through a shared application.
+func GetOrganizationsByDefaultApplication(applicationName string) ([]*Organization, error) {
+	var orgs []*Organization
+	err := ormer.Engine.Where("default_application = ?", applicationName).Find(&orgs)
+	if err != nil {
+		return nil, err
+	}
+
+	return orgs, nil
+}
+
 func SetUserField(user *User, field string, value string) (bool, error) {
 	bean := make(map[string]interface{})
 	if field == "password" {

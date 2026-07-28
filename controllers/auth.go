@@ -538,6 +538,42 @@ func getUserByProvider(organization string, provider *object.Provider, providerI
 	return object.GetUserByField(organization, provider.Type, providerId)
 }
 
+// getUserByProviderForSharedApp looks up a user by third-party provider ID for a
+// shared application login. It mirrors object.GetUserByFieldsForSharedApp, which
+// covers the password login path: if the application is shared and the user is not
+// found in the application's own organization, all organizations that use this app
+// as their default application are searched as well.
+//
+// The application's own organization is always searched first, so a user who exists
+// in both organizations resolves to the one belonging to the application.
+func getUserByProviderForSharedApp(application *object.Application, organization string, provider *object.Provider, providerId string) (*object.User, error) {
+	user, err := getUserByProvider(organization, provider, providerId)
+	if err != nil || user != nil || application == nil || !application.IsShared {
+		return user, err
+	}
+
+	orgs, err := object.GetOrganizationsByDefaultApplication(application.Name)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, org := range orgs {
+		if org.Name == organization {
+			continue
+		}
+
+		user, err = getUserByProvider(org.Name, provider, providerId)
+		if err != nil {
+			return nil, err
+		}
+		if user != nil {
+			return user, nil
+		}
+	}
+
+	return nil, nil
+}
+
 func linkUserByProvider(user *object.User, provider *object.Provider, providerId string) (bool, error) {
 	if object.IsFlexibleCustomProvider(provider.Type) {
 		return object.LinkFlexibleCustomAccount(user, provider.Name, providerId)
@@ -939,13 +975,13 @@ func (c *ApiController) Login() {
 			user := &object.User{}
 			if provider.Category == "SAML" && !object.IsFlexibleCustomProvider(provider.Type) {
 				// The userInfo.Id is the NameID in SAML response, it could be name / email / phone
-				user, err = object.GetUserByFields(application.Organization, userInfo.Id)
+				user, err = object.GetUserByFieldsForSharedApp(application, application.Organization, userInfo.Id)
 				if err != nil {
 					c.ResponseError(err.Error())
 					return
 				}
 			} else if provider.Category == "OAuth" || provider.Category == "Web3" || object.IsFlexibleCustomProvider(provider.Type) {
-				user, err = getUserByProvider(application.Organization, provider, userInfo.Id)
+				user, err = getUserByProviderForSharedApp(application, application.Organization, provider, userInfo.Id)
 				if err != nil {
 					c.ResponseError(err.Error())
 					return
