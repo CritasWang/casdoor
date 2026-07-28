@@ -112,15 +112,21 @@ type LarkUserListResp struct {
 	} `json:"data"`
 }
 
+type LarkDept struct {
+	OpenDepartmentId   string `json:"open_department_id"`
+	DepartmentId       string `json:"department_id"`
+	ParentDepartmentId string `json:"parent_department_id"`
+	Name               string `json:"name"`
+	LeaderUserId       string `json:"leader_user_id"`
+}
+
 type LarkDeptListResp struct {
 	Code int    `json:"code"`
 	Msg  string `json:"msg"`
 	Data struct {
-		Items []struct {
-			OpenDepartmentId string `json:"open_department_id"`
-		} `json:"items"`
-		HasMore   bool   `json:"has_more"`
-		PageToken string `json:"page_token"`
+		Items     []*LarkDept `json:"items"`
+		HasMore   bool        `json:"has_more"`
+		PageToken string      `json:"page_token"`
 	} `json:"data"`
 }
 
@@ -175,10 +181,12 @@ func (p *LarkSyncerProvider) getLarkAccessToken() (string, error) {
 	return tokenResp.TenantAccessToken, nil
 }
 
-// getLarkDepartments gets all open department IDs from Lark API
-func (p *LarkSyncerProvider) getLarkDepartments(accessToken string) ([]string, error) {
+// getLarkDepartmentList gets all departments (with hierarchy info) from Lark API.
+// The root department "0" is not returned by the API and is not included here:
+// it has no name of its own and would only add an artificial level to the tree.
+func (p *LarkSyncerProvider) getLarkDepartmentList(accessToken string) ([]*LarkDept, error) {
 	domain := p.getLarkDomain()
-	allOpenDeptIds := []string{"0"} // Start with root department
+	allDepts := []*LarkDept{}
 	pageToken := ""
 
 	for {
@@ -203,14 +211,27 @@ func (p *LarkSyncerProvider) getLarkDepartments(accessToken string) ([]string, e
 				deptResp.Code, deptResp.Msg)
 		}
 
-		for _, dept := range deptResp.Data.Items {
-			allOpenDeptIds = append(allOpenDeptIds, dept.OpenDepartmentId)
-		}
+		allDepts = append(allDepts, deptResp.Data.Items...)
 
 		if !deptResp.Data.HasMore {
 			break
 		}
 		pageToken = deptResp.Data.PageToken
+	}
+
+	return allDepts, nil
+}
+
+// getLarkDepartments gets all open department IDs from Lark API
+func (p *LarkSyncerProvider) getLarkDepartments(accessToken string) ([]string, error) {
+	depts, err := p.getLarkDepartmentList(accessToken)
+	if err != nil {
+		return nil, err
+	}
+
+	allOpenDeptIds := []string{"0"} // Start with root department
+	for _, dept := range depts {
+		allOpenDeptIds = append(allOpenDeptIds, dept.OpenDepartmentId)
 	}
 
 	return allOpenDeptIds, nil
@@ -378,6 +399,18 @@ func (p *LarkSyncerProvider) larkUserToOriginalUser(larkUser *LarkUser) *Origina
 
 	userName := larkId
 
+	// Lark returns the user's departments inline, so membership is resolved here
+	// rather than through GetOriginalUserGroups, which would cost one API call per
+	// user on every sync round. Group names are open_department_id values, matching
+	// the groups produced by GetOriginalGroups.
+	groups := []string{}
+	for _, deptId := range larkUser.DepartmentIds {
+		if deptId == "" || deptId == "0" {
+			continue
+		}
+		groups = append(groups, util.GetId(p.Syncer.Organization, deptId))
+	}
+
 	user := &OriginalUser{
 		Id:          larkId,
 		Name:        userName,
@@ -387,7 +420,7 @@ func (p *LarkSyncerProvider) larkUserToOriginalUser(larkUser *LarkUser) *Origina
 		Title:       larkUser.JobTitle,
 		Address:     []string{},
 		Properties:  map[string]string{},
-		Groups:      []string{},
+		Groups:      groups,
 		Lark:        larkUser.OpenId, // Link Lark provider account by open_id
 	}
 
@@ -428,14 +461,63 @@ func (p *LarkSyncerProvider) larkUserToOriginalUser(larkUser *LarkUser) *Origina
 	return user
 }
 
-// GetOriginalGroups retrieves all groups from Lark (not implemented yet)
+// GetOriginalGroups retrieves the Lark department tree as Casdoor groups.
+//
+// A department is keyed by its open_department_id, which is stable across renames,
+// so renaming a department in Lark updates the display name instead of creating a
+// second group. Departments directly under the Lark root report parent "0" (or an
+// empty parent) and become top-level groups under the organization.
 func (p *LarkSyncerProvider) GetOriginalGroups() ([]*OriginalGroup, error) {
-	// TODO: Implement Lark group sync
-	return []*OriginalGroup{}, nil
+	accessToken, err := p.getLarkAccessToken()
+	if err != nil {
+		return nil, err
+	}
+
+	depts, err := p.getLarkDepartmentList(accessToken)
+	if err != nil {
+		return nil, err
+	}
+
+	// Only nest under a parent that is itself part of the synced set. A department
+	// whose parent is outside the app's visible scope would otherwise point at a
+	// group that never gets created, leaving it orphaned in the tree.
+	knownDeptIds := map[string]bool{}
+	for _, dept := range depts {
+		if dept.OpenDepartmentId != "" {
+			knownDeptIds[dept.OpenDepartmentId] = true
+		}
+	}
+
+	groups := []*OriginalGroup{}
+	for _, dept := range depts {
+		if dept.OpenDepartmentId == "" {
+			continue
+		}
+
+		parentId := dept.ParentDepartmentId
+		if parentId == "0" || !knownDeptIds[parentId] {
+			parentId = ""
+		}
+
+		groups = append(groups, &OriginalGroup{
+			Id:          dept.OpenDepartmentId,
+			Name:        dept.OpenDepartmentId,
+			DisplayName: dept.Name,
+			Type:        "Physical",
+			ParentId:    parentId,
+		})
+	}
+
+	return groups, nil
 }
 
-// GetOriginalUserGroups retrieves the group IDs that a user belongs to (not implemented yet)
+// GetOriginalUserGroups retrieves the group IDs that a user belongs to.
+//
+// Lark returns department_ids inline with each user, so group membership is filled
+// in by larkUserToOriginalUser while listing users. Calling the Lark API once per
+// user here would add one request per head on every sync round, which is what
+// exhausted the HTTP/2 connection and produced code=40003 before the sync interval
+// was raised. Membership is therefore resolved without an extra request.
 func (p *LarkSyncerProvider) GetOriginalUserGroups(userId string) ([]string, error) {
-	// TODO: Implement Lark user group membership sync
 	return []string{}, nil
 }

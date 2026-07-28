@@ -35,7 +35,17 @@ func (syncer *Syncer) createGroupFromOriginalGroup(originalGroup *OriginalGroup)
 		Type:        originalGroup.Type,
 		Manager:     originalGroup.Manager,
 		IsEnabled:   true,
-		IsTopGroup:  true,
+	}
+
+	// A group whose provider reported a parent is nested under it; otherwise it
+	// sits directly under the organization, which is how Casdoor marks a top-level
+	// group (see the built-in groups, whose ParentId is the organization name).
+	if originalGroup.ParentId != "" {
+		group.ParentId = originalGroup.ParentId
+		group.IsTopGroup = false
+	} else {
+		group.ParentId = syncer.Organization
+		group.IsTopGroup = true
 	}
 
 	if originalGroup.Email != "" {
@@ -89,9 +99,22 @@ func (syncer *Syncer) syncGroups() error {
 			// Group already exists, could update it here if needed
 			existingGroup := myGroups[oGroup.Name]
 
-			// Update group display name and other fields if they've changed
-			if existingGroup.DisplayName != oGroup.DisplayName {
+			// Resolve where the provider says this group belongs now, so a
+			// department that was renamed or moved in the external system is
+			// reflected instead of drifting.
+			wantParentId := oGroup.ParentId
+			wantIsTopGroup := false
+			if wantParentId == "" {
+				wantParentId = syncer.Organization
+				wantIsTopGroup = true
+			}
+
+			if existingGroup.DisplayName != oGroup.DisplayName ||
+				existingGroup.ParentId != wantParentId ||
+				existingGroup.IsTopGroup != wantIsTopGroup {
 				existingGroup.DisplayName = oGroup.DisplayName
+				existingGroup.ParentId = wantParentId
+				existingGroup.IsTopGroup = wantIsTopGroup
 				existingGroup.UpdatedTime = util.GetCurrentTime()
 				_, err = UpdateGroup(existingGroup.GetId(), existingGroup, true, "")
 				if err != nil {
@@ -118,4 +141,106 @@ func (syncer *Syncer) syncGroupsNoError() {
 	if err != nil {
 		fmt.Printf("syncGroupsNoError() error: %s\n", err.Error())
 	}
+}
+
+// syncUserGroupsFromOriginal aligns a user's provider-managed group membership.
+//
+// It runs independently of the user hash: a person moving between departments does
+// not change any of the hashed columns, so relying on the hash would silently miss
+// every transfer.
+//
+// Only groups of the provider-managed type are replaced. Groups maintained by hand
+// in Casdoor (permission groups such as admin_groups, or a catch-all staff group)
+// use a different type and are preserved, so a sync round never revokes an operator's
+// deliberate grant.
+func (syncer *Syncer) syncUserGroupsFromOriginal(user *User, oUser *User, managedGroupNames map[string]bool) (bool, error) {
+	if len(oUser.Groups) == 0 {
+		// The provider reported no membership for this user. Leaving the current
+		// groups untouched avoids wiping people out on a partial API response.
+		return false, nil
+	}
+
+	newGroups := []string{}
+	seen := map[string]bool{}
+
+	for _, groupId := range user.Groups {
+		_, groupName := util.GetOwnerAndNameFromIdNoCheck(groupId)
+		if managedGroupNames[groupName] {
+			continue // provider-managed, will be re-added from the provider below
+		}
+		if !seen[groupId] {
+			seen[groupId] = true
+			newGroups = append(newGroups, groupId)
+		}
+	}
+
+	for _, groupId := range oUser.Groups {
+		_, groupName := util.GetOwnerAndNameFromIdNoCheck(groupId)
+		if !managedGroupNames[groupName] {
+			continue // department not synced into Casdoor, skip to avoid a dangling ref
+		}
+		if !seen[groupId] {
+			seen[groupId] = true
+			newGroups = append(newGroups, groupId)
+		}
+	}
+
+	if isSameGroupSet(user.Groups, newGroups) {
+		return false, nil
+	}
+
+	user.Groups = newGroups
+	_, err := updateUser(user.GetId(), user, []string{"groups"})
+	if err != nil {
+		return false, err
+	}
+
+	_, err = userEnforcer.UpdateGroupsForUser(user.GetId(), user.Groups)
+	if err != nil {
+		return false, err
+	}
+
+	return true, nil
+}
+
+// isSameGroupSet compares group membership as a set. The provider returns
+// department IDs in no guaranteed order, so an ordered comparison would report a
+// change on every round and rewrite the row each time.
+func isSameGroupSet(a []string, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+
+	seen := map[string]int{}
+	for _, item := range a {
+		seen[item]++
+	}
+	for _, item := range b {
+		seen[item]--
+		if seen[item] < 0 {
+			return false
+		}
+	}
+
+	return true
+}
+
+// getProviderManagedGroupNames returns the names of groups that the syncer owns,
+// i.e. those mirrored from the external system's own structure. Group membership
+// for these is authoritative on the provider side; anything else was created in
+// Casdoor and must survive a sync.
+func (syncer *Syncer) getProviderManagedGroupNames() (map[string]bool, error) {
+	groups, err := GetGroups(syncer.Organization)
+	if err != nil {
+		return nil, err
+	}
+
+	managed := map[string]bool{}
+	for _, group := range groups {
+		if group.Type == "Physical" {
+			managed[group.Name] = true
+		}
+	}
+
+	return managed, nil
 }

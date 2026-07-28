@@ -77,6 +77,14 @@ func (syncer *Syncer) syncUsers() error {
 		myOUsers[syncer.getUserValue(m, key)] = m
 	}
 
+	// Group membership is synced separately from the user hash below: moving between
+	// departments changes none of the hashed columns, so it would otherwise never be
+	// picked up for users that already exist.
+	managedGroupNames, err := syncer.getProviderManagedGroupNames()
+	if err != nil {
+		return err
+	}
+
 	newUsers := []*User{}
 	for _, oUser := range oUsers {
 		primary := syncer.getUserValue(oUser, key)
@@ -87,6 +95,17 @@ func (syncer *Syncer) syncUsers() error {
 			newUsers = append(newUsers, newUser)
 		} else {
 			user := myUsers[primary]
+
+			if len(managedGroupNames) > 0 {
+				changed, err := syncer.syncUserGroupsFromOriginal(user, oUser, managedGroupNames)
+				if err != nil {
+					return err
+				}
+				if changed {
+					fmt.Printf("Updated groups for user %s: %v\n", user.GetId(), user.Groups)
+				}
+			}
+
 			oHash := syncer.calculateHash(oUser)
 			if user.Hash == user.PreHash {
 				if user.Hash != oHash {

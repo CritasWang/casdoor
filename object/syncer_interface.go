@@ -23,6 +23,10 @@ type OriginalGroup struct {
 	Type        string
 	Manager     string
 	Email       string
+	// ParentId is the Name of the parent group, empty for a top-level group.
+	// Providers that expose a hierarchy (e.g. Lark departments) set this so the
+	// group tree is preserved instead of being flattened.
+	ParentId string
 }
 
 // SyncerProvider defines the interface that all syncer implementations must satisfy.
