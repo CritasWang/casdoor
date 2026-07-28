@@ -56,23 +56,25 @@ func addSyncerJob(syncer *Syncer) error {
 		return err
 	}
 
-	err = syncer.syncUsers()
-	if err != nil {
-		return err
-	}
-
-	// Sync groups as well
+	// Groups are synced first: user membership can only reference groups that
+	// already exist, so running users first would silently drop every membership
+	// on the initial sync and only settle on the following round.
 	err = syncer.syncGroups()
 	if err != nil {
 		// Log error but don't fail the entire sync
 		fmt.Printf("Warning: syncGroups() error: %s\n", err.Error())
 	}
 
+	err = syncer.syncUsers()
+	if err != nil {
+		return err
+	}
+
 	schedule := fmt.Sprintf("@every %ds", syncer.SyncInterval)
 	cron := getCronMap(syncer.Name)
 	_, err = cron.AddFunc(schedule, func() {
-		syncer.syncUsersNoError()
 		syncer.syncGroupsNoError()
+		syncer.syncUsersNoError()
 	})
 	if err != nil {
 		return err

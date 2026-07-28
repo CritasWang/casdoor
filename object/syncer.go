@@ -322,6 +322,14 @@ func RunSyncer(syncer *Syncer) error {
 		return err
 	}
 
+	// Same ordering as the scheduled job: groups must exist before user membership
+	// can reference them. A group-level failure is not fatal, so that a manual run
+	// still refreshes users when the external system only fails on its group API.
+	err = syncer.syncGroups()
+	if err != nil {
+		fmt.Printf("Warning: syncGroups() error: %s\n", err.Error())
+	}
+
 	return syncer.syncUsers()
 }
 
