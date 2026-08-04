@@ -111,6 +111,31 @@ func fastAutoSignin(ctx *context.Context) (string, error) {
 		return "", nil
 	}
 
+	// 组织归属校验：fastAutoSignin 用 session 身份直接签发 code，必须确保该
+	// 身份属于应用所在组织（或共享应用的默认组织）。否则会以错误的身份
+	// （例如 built-in 全局管理员账号）给业务应用签发 roles 为空的 token。
+	if user.Owner != application.Organization {
+		if !application.IsShared {
+			// 非共享应用：session 组织与应用组织不符 → 不自动签发，回登录页
+			return "", nil
+		}
+		// 共享应用：session 用户所属组织须在"以本应用为默认应用"的组织列表里
+		orgs, err := object.GetOrganizationsByDefaultApplication(application.Name)
+		if err != nil {
+			return "", err
+		}
+		inSharedOrgs := false
+		for _, org := range orgs {
+			if org.Name == user.Owner {
+				inSharedOrgs = true
+				break
+			}
+		}
+		if !inSharedOrgs {
+			return "", nil
+		}
+	}
+
 	consentRequired, err := object.CheckConsentRequired(user, application, scope)
 	if err != nil {
 		return "", err
