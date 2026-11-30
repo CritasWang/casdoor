@@ -131,8 +131,11 @@ export function refsColumn<T>(options: {
   sortable?: boolean;
   searchable?: boolean;
   max?: number;
+  /** id ("owner/name") -> display label. Without it the chip shows the short name, which is an
+   *  opaque `ou_*` for users synced from Lark/Feishu, so a ref column is unreadable for them. */
+  labels?: Record<string, string>;
 }): ColumnDef<T> {
-  const {dataIndex, title, urlPrefix, width, sortable = false, searchable = false, max = 6} = options;
+  const {dataIndex, title, urlPrefix, width, sortable = false, searchable = false, max = 6, labels} = options;
   return {
     dataIndex,
     title,
@@ -148,7 +151,7 @@ export function refsColumn<T>(options: {
         <div className="flex flex-wrap gap-1">
           {items.map((item: any) => {
             const id = typeof item === "string" ? item : `${item.owner}/${item.name}`;
-            const label = typeof item === "string" ? Setting.getShortName(item) : item.name;
+            const label = labels?.[id] ?? (typeof item === "string" ? Setting.getShortName(item) : item.name);
             return (
               <Badge key={id} variant="secondary" className="font-normal">
                 <Link to={`${urlPrefix}/${id}`} className="underline-offset-2 hover:underline">

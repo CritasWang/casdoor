@@ -6,20 +6,25 @@ import type {ColumnDef} from "@/components/crud/types";
 import {useAccount} from "@/hooks/use-account";
 import * as Setting from "@/lib/setting";
 import {useOrganizationFilter} from "@/hooks/use-organization";
+import {useGroupRefLabels, useUserRefLabels} from "@/hooks/use-options";
 import * as RoleBackend from "@/backend/RoleBackend";
 import {newRole} from "@/pages/defaults";
 
 export default function RoleListPage() {
   const {account} = useAccount();
   const organizationName = useOrganizationFilter();
+  // "Sub users" / "Sub groups" only carry owner/name references; resolve them to display names so
+  // a user synced from Lark/Feishu shows a name instead of its opaque `ou_*` id.
+  const userLabels = useUserRefLabels(organizationName);
+  const groupLabels = useGroupRefLabels(organizationName);
 
   const columns: ColumnDef<any>[] = [
     linkColumn({dataIndex: "name", to: (r) => `/roles/${r.owner}/${r.name}`}),
     organizationColumn(),
     dateColumn(),
     textColumn({dataIndex: "displayName", title: i18next.t("general:Display name"), searchable: true, width: 160}),
-    refsColumn({dataIndex: "users", title: i18next.t("role:Sub users"), urlPrefix: "/users", width: 200, sortable: true, searchable: true}),
-    refsColumn({dataIndex: "groups", title: i18next.t("role:Sub groups"), urlPrefix: "/groups", width: 180, sortable: true, searchable: true}),
+    refsColumn({dataIndex: "users", title: i18next.t("role:Sub users"), urlPrefix: "/users", width: 200, sortable: true, searchable: true, labels: userLabels}),
+    refsColumn({dataIndex: "groups", title: i18next.t("role:Sub groups"), urlPrefix: "/groups", width: 180, sortable: true, searchable: true, labels: groupLabels}),
     refsColumn({dataIndex: "roles", title: i18next.t("role:Sub roles"), urlPrefix: "/roles", width: 180, sortable: true, searchable: true}),
     tagsColumn({dataIndex: "domains", title: i18next.t("role:Sub domains"), width: 160, sortable: true, searchable: true}),
     boolColumn({dataIndex: "isEnabled", title: i18next.t("general:Is enabled")}),

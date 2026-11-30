@@ -93,6 +93,29 @@ export function useGroupList(organizationName: string): any[] {
   );
 }
 
+/** id ("owner/name") -> displayName. The list tables only carry references, and a Lark/Feishu
+ *  user's name is an opaque `ou_*`, so without this map those chips are unreadable. */
+function refLabels(items: any[]): Record<string, string> {
+  const labels: Record<string, string> = {};
+  for (const item of items) {
+    if (!item?.name) {
+      continue;
+    }
+    labels[`${item.owner}/${item.name}`] = item.displayName || item.name;
+  }
+  return labels;
+}
+
+export function useUserRefLabels(organizationName: string): Record<string, string> {
+  const items = useList(() => UserBackend.getUsers(organizationName, 1, PAGE_SIZE), [organizationName]);
+  return React.useMemo(() => refLabels(items), [items]);
+}
+
+export function useGroupRefLabels(organizationName: string): Record<string, string> {
+  const items = useGroupList(organizationName);
+  return React.useMemo(() => refLabels(items), [items]);
+}
+
 export function useGroupOptions(organizationName: string): SearchableOption[] {
   const items = useGroupList(organizationName);
   return React.useMemo(() => toIdOptions(items), [items]);
