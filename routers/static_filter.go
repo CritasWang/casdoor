@@ -210,8 +210,10 @@ func isFastAutoSigninAllowed(ctx *context.Context, user *object.User, applicatio
 		return false, err
 	}
 
-	// signed in to Casdoor with an account of another organization: show the sign-in page of this application
-	isUserOfApplication, err := object.IsUserOfApplication(user, application)
+	// signed in to Casdoor with an account of another organization: show the sign-in page of this application.
+	// The check is deliberately narrower than object.IsUserOfApplication, see
+	// object.IsUserOfApplicationForAutoSignin for what it keeps out and why.
+	isUserOfApplication, err := object.IsUserOfApplicationForAutoSignin(user, application)
 	if err != nil || !isUserOfApplication {
 		return false, err
 	}

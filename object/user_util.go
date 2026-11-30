@@ -248,6 +248,19 @@ func GetUserByFieldsForSharedApp(application *Application, organization string, 
 	return nil, nil
 }
 
+// GetOrganizationsByDefaultApplication returns the organizations that use the given application as
+// their default application, that is the organizations for which this application is their own
+// sign-in entry. It is what a shared application resolves a user across organizations with.
+func GetOrganizationsByDefaultApplication(applicationName string) ([]*Organization, error) {
+	var organizations []*Organization
+	err := ormer.Engine.Where("default_application = ?", applicationName).Find(&organizations)
+	if err != nil {
+		return nil, err
+	}
+
+	return organizations, nil
+}
+
 // getExternalUserByFields looks up a user of another organization that the application lets sign in.
 // "organization/username" names the organization, otherwise the organizations of the external users
 // and groups are searched, and a name matching users in more than one of them finds no user.

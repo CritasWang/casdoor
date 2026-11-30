@@ -790,6 +790,42 @@ func getUserByProvider(organization string, provider *object.Provider, providerI
 	return nil, nil
 }
 
+// getUserByProviderForSharedApp looks up a user by third-party provider ID for a login through a
+// shared application. It mirrors object.GetUserByFieldsForSharedApp, which covers the lookups by the
+// standard user fields but not the field a provider binds its ID into: when the application is shared
+// and the user is not found in the application's own organization, the organizations that use this
+// application as their default application are searched as well.
+//
+// The application's own organization is always searched first, so a user who exists in more than one
+// of the searched organizations still resolves to the one the application belongs to.
+func getUserByProviderForSharedApp(application *object.Application, organization string, provider *object.Provider, providerId string, extra ...map[string]string) (*object.User, error) {
+	user, err := getUserByProvider(organization, provider, providerId, extra...)
+	if err != nil || user != nil || application == nil || !application.IsShared {
+		return user, err
+	}
+
+	organizations, err := object.GetOrganizationsByDefaultApplication(application.Name)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, org := range organizations {
+		if org.Name == organization {
+			continue
+		}
+
+		user, err = getUserByProvider(org.Name, provider, providerId, extra...)
+		if err != nil {
+			return nil, err
+		}
+		if user != nil {
+			return user, nil
+		}
+	}
+
+	return nil, nil
+}
+
 func checkUserFace(user *object.User, authForm *form.AuthForm, faceIdProvider *object.Provider, lang string) error {
 	if faceIdProvider == nil {
 		return object.CheckFaceId(user, authForm.FaceId, lang)
@@ -1340,13 +1376,20 @@ func (c *ApiController) Login() {
 			user := &object.User{}
 			if provider.Category == "SAML" && !object.IsFlexibleCustomProvider(provider.Type) {
 				// The userInfo.Id is the NameID in SAML response, it could be name / email / phone
-				user, err = object.GetUserByFields(application.Organization, userInfo.Id)
+				if application.IsShared {
+					user, err = object.GetUserByFieldsForSharedApp(application, application.Organization, userInfo.Id)
+				} else {
+					// a non-shared application keeps the single-organization lookup: the shared-app helper
+					// falls back to the external users and groups of the application, which a SAML login to a
+					// non-shared application never resolved
+					user, err = object.GetUserByFields(application.Organization, userInfo.Id)
+				}
 				if err != nil {
 					c.ResponseError(err.Error())
 					return
 				}
 			} else if provider.Category == "OAuth" || object.IsFlexibleCustomProvider(provider.Type) {
-				user, err = getUserByProvider(application.Organization, provider, userInfo.Id, userInfo.Extra)
+				user, err = getUserByProviderForSharedApp(application, application.Organization, provider, userInfo.Id, userInfo.Extra)
 				if err != nil {
 					c.ResponseError(err.Error())
 					return

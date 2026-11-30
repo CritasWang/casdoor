@@ -685,6 +685,38 @@ func IsUserOfApplication(user *User, application *Application) (bool, error) {
 	return organization != nil && organization.DefaultApplication == application.Name && application.Organization == "built-in", nil
 }
 
+// IsUserOfApplicationForAutoSignin reports whether a signed-in user may be auto-signed in to the
+// application by fastAutoSignin, which signs an authorization code for whoever the session already is
+// without showing the sign-in page.
+//
+// This deliberately does not call IsUserOfApplication. That predicate is permissive because an
+// interactive sign-in still has the sign-in page and the token endpoint behind it: it lets a global
+// admin through, and it lets every user through for a shared application. Auto sign-in has no such
+// step behind it, it reuses whatever session the browser still holds. A leftover built-in (global
+// admin) session would then be turned into a code for a business application the user does not belong
+// to, and the token minted for it carries the roles of the application's organization, that is no
+// group-based role at all.
+//
+// The rule kept here is therefore the narrow one: the user's organization must be the organization the
+// application belongs to, or, for a shared application, an organization that uses this application as
+// its default application, which is what makes the application that organization's own sign-in entry.
+// Anything else falls through to the sign-in page, where the user signs in with the right account.
+func IsUserOfApplicationForAutoSignin(user *User, application *Application) (bool, error) {
+	if user.Owner == application.Organization {
+		return true, nil
+	}
+
+	if !application.IsShared {
+		return false, nil
+	}
+
+	organization, err := getOrganization("admin", user.Owner)
+	if err != nil {
+		return false, err
+	}
+	return organization != nil && organization.DefaultApplication == application.Name, nil
+}
+
 func CheckPasswordOnlySignin(user *User, clientIp string, lang string) error {
 	organization, err := GetOrganizationByUser(user)
 	if err != nil {

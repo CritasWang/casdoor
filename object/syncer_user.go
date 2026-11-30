@@ -122,6 +122,17 @@ func (syncer *Syncer) updateUserForOriginalFields(user *User, key string) (bool,
 		columns = append(columns, "is_forbidden")
 	}
 
+	// The forbid of a user is one-way for the directory sync: the upstream account status may forbid a
+	// user who is still active here, it may never unforbid one. A forbid is an admin decision and only
+	// an admin lifts it; letting the directory lift it silently would hand a disabled account its
+	// sign-in back on the next round, and the upstream account of a resigned employee often stays
+	// active in the directory for a while after the local forbid is set.
+	//
+	// Only the update column is dropped, not the value: user.IsForbidden and the hash keep what the
+	// round read upstream, so the round after compares equal and does not turn this forbid into a
+	// change again.
+	columns = dropForbiddenLift(columns, &oldUser, user)
+
 	affected, err := ormer.Engine.Where(key+" = ? and owner = ?", syncer.getUserValue(&oldUser, key), oldUser.Owner).Cols(columns...).Update(user)
 	if err != nil {
 		return false, err
@@ -140,6 +151,24 @@ func (syncer *Syncer) updateUserForOriginalFields(user *User, key string) (bool,
 	}
 
 	return affected != 0, nil
+}
+
+// dropForbiddenLift removes "is_forbidden" from the update columns when the round would lift a forbid
+// the local user carries, see the call site for why. It keeps every other column, so a round that only
+// reports a different account status still writes the fields it is meant to write.
+func dropForbiddenLift(columns []string, oldUser *User, user *User) []string {
+	if !oldUser.IsForbidden || user.IsForbidden {
+		return columns
+	}
+
+	filtered := make([]string, 0, len(columns))
+	for _, column := range columns {
+		if column != "is_forbidden" {
+			filtered = append(filtered, column)
+		}
+	}
+
+	return filtered
 }
 
 func (syncer *Syncer) calculateHash(user *OriginalUser) string {
