@@ -18,6 +18,7 @@ import (
 	"fmt"
 
 	"github.com/casdoor/casdoor/util"
+	"github.com/xorm-io/core"
 )
 
 func (syncer *Syncer) getOriginalGroups() ([]*OriginalGroup, error) {
@@ -50,22 +51,32 @@ func (syncer *Syncer) createGroupFromOriginalGroup(originalGroup *OriginalGroup)
 	return group
 }
 
-func (syncer *Syncer) syncGroups() error {
+// syncGroups mirrors the groups of the external system into Casdoor and returns the
+// names of the groups it mirrored. Those names are the groups this provider owns, and
+// syncUsers() reconciles membership against exactly that list.
+func (syncer *Syncer) syncGroups() ([]string, error) {
 	fmt.Printf("Running syncGroups()..\n")
 
 	// Get existing groups from Casdoor
 	groups, err := GetGroups(syncer.Organization)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	// Get groups from the external system
 	oGroups, err := syncer.getOriginalGroups()
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	fmt.Printf("Groups: %d, oGroups: %d\n", len(groups), len(oGroups))
+
+	providerGroupNames := []string{}
+	for _, oGroup := range oGroups {
+		if oGroup.Name != "" {
+			providerGroupNames = append(providerGroupNames, oGroup.Name)
+		}
+	}
 
 	// Create a map of existing groups by name
 	myGroups := map[string]*Group{}
@@ -104,9 +115,95 @@ func (syncer *Syncer) syncGroups() error {
 	if len(newGroups) != 0 {
 		_, err = AddGroupsInBatch(newGroups)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 
-	return nil
+	return providerGroupNames, nil
+}
+
+// syncUserGroupsFromOriginal aligns the group membership of a user with the groups the
+// provider reported for it.
+//
+// It runs independently of the user hash: a person moving between departments changes
+// none of the hashed columns, so relying on the hash would never notice a transfer.
+//
+// Only the groups the provider mirrored in this round are replaced. Groups maintained
+// by hand in Casdoor (permission groups such as admin_groups, or a catch-all staff
+// group) are not among them and therefore survive a sync round, so the sync never
+// revokes a deliberate grant.
+func (syncer *Syncer) syncUserGroupsFromOriginal(user *User, oUser *OriginalUser, managedGroupNames map[string]bool) (bool, error) {
+	if len(oUser.Groups) == 0 {
+		// The provider reported no membership for this user. Leaving the current groups
+		// untouched keeps a partial API response from wiping the user out.
+		return false, nil
+	}
+
+	newGroups := []string{}
+	seen := map[string]bool{}
+
+	for _, groupId := range user.Groups {
+		_, groupName := util.GetOwnerAndNameFromIdNoCheck(groupId)
+		if managedGroupNames[groupName] {
+			continue // provider-managed, re-added from the provider below
+		}
+		if !seen[groupId] {
+			seen[groupId] = true
+			newGroups = append(newGroups, groupId)
+		}
+	}
+
+	for _, groupId := range oUser.Groups {
+		_, groupName := util.GetOwnerAndNameFromIdNoCheck(groupId)
+		if !managedGroupNames[groupName] {
+			continue // not a group of this provider, skip to avoid a dangling reference
+		}
+		if !seen[groupId] {
+			seen[groupId] = true
+			newGroups = append(newGroups, groupId)
+		}
+	}
+
+	if isSameGroupSet(user.Groups, newGroups) {
+		return false, nil
+	}
+
+	user.Groups = newGroups
+	user.UpdatedTime = util.GetCurrentTime()
+	// The columns are written directly on purpose: UpdateUser() recomputes the hash from
+	// the database syncer of the organization, which is not this syncer, and would reset
+	// the hash the incremental sync relies on, leaving every user updated on every round.
+	_, err := ormer.Engine.ID(core.PK{user.Owner, user.Name}).Cols("groups", "updated_time").Update(user)
+	if err != nil {
+		return false, err
+	}
+
+	_, err = userEnforcer.UpdateGroupsForUser(user.GetId(), user.Groups)
+	if err != nil {
+		return false, err
+	}
+
+	return true, nil
+}
+
+// isSameGroupSet compares two memberships as sets. A provider returns group IDs in no
+// guaranteed order, so an ordered comparison would report a change on every round and
+// rewrite the row each time.
+func isSameGroupSet(a []string, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+
+	seen := map[string]int{}
+	for _, groupId := range a {
+		seen[groupId]++
+	}
+	for _, groupId := range b {
+		seen[groupId]--
+		if seen[groupId] < 0 {
+			return false
+		}
+	}
+
+	return true
 }

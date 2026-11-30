@@ -67,6 +67,7 @@ type Syncer struct {
 	TableColumns     []*TableColumn `xorm:"mediumtext" json:"tableColumns"`
 	AffiliationTable string         `xorm:"varchar(100)" json:"affiliationTable"`
 	AvatarBaseUrl    string         `xorm:"varchar(100)" json:"avatarBaseUrl"`
+	DefaultGroups    []string       `xorm:"mediumtext" json:"defaultGroups"`
 	ErrorText        string         `xorm:"mediumtext" json:"errorText"`
 	SyncInterval     int            `json:"syncInterval"`
 	IsReadOnly       bool           `json:"isReadOnly"`
@@ -365,14 +366,16 @@ func RunSyncer(syncer *Syncer) error {
 	}
 
 	// Sync groups first so that the groups referenced by the synced users already exist
-	err = syncer.syncGroups()
+	providerGroupNames, err := syncer.syncGroups()
 	if err != nil {
 		// Log error but don't fail the entire sync
 		recordSyncerError(syncer, err)
 		fmt.Printf("Warning: syncGroups() error: %s\n", err.Error())
+		// Membership must not be reconciled against a group list that failed to sync
+		providerGroupNames = nil
 	}
 
-	return syncer.syncUsers()
+	return syncer.syncUsers(providerGroupNames)
 }
 
 func TestSyncer(syncer Syncer) error {

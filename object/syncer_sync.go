@@ -20,7 +20,9 @@ import (
 	"github.com/xorm-io/core"
 )
 
-func (syncer *Syncer) syncUsers() error {
+// syncUsers mirrors the users of the external system into Casdoor. providerGroupNames
+// are the names of the groups the provider owns, as returned by syncGroups().
+func (syncer *Syncer) syncUsers(providerGroupNames []string) error {
 	if len(syncer.TableColumns) == 0 {
 		return fmt.Errorf("The syncer table columns should not be empty")
 	}
@@ -59,6 +61,14 @@ func (syncer *Syncer) syncUsers() error {
 		myOUsers[syncer.getUserValue(m, key)] = m
 	}
 
+	// Group membership is reconciled separately from the user hash below: moving
+	// between departments changes none of the hashed columns, so the hash alone would
+	// never pick it up for a user that already exists.
+	managedGroupNames := map[string]bool{}
+	for _, groupName := range providerGroupNames {
+		managedGroupNames[groupName] = true
+	}
+
 	newUsers := []*User{}
 	for _, oUser := range oUsers {
 		primary := syncer.getUserValue(oUser, key)
@@ -69,6 +79,17 @@ func (syncer *Syncer) syncUsers() error {
 			newUsers = append(newUsers, newUser)
 		} else {
 			user := myUsers[primary]
+
+			if len(managedGroupNames) != 0 {
+				changed, err := syncer.syncUserGroupsFromOriginal(user, oUser, managedGroupNames)
+				if err != nil {
+					return err
+				}
+				if changed {
+					fmt.Printf("Updated groups for user %s: %v\n", user.GetId(), user.Groups)
+				}
+			}
+
 			oHash := syncer.calculateHash(oUser)
 			if user.Hash == user.PreHash {
 				if user.Hash != oHash {

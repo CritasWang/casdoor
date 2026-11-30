@@ -134,6 +134,14 @@ func (syncer *Syncer) createUserFromOriginalUser(originalUser *OriginalUser, aff
 		user.RegisterSource = fmt.Sprintf("%s/%s", syncer.Organization, syncer.Name)
 	}
 
+	// A provider that cannot report group membership creates users with no groups at
+	// all, so those users miss every role granted through a group until someone adds
+	// them by hand. Fall back to the syncer's configured default groups in that case,
+	// so a provider that does report groups keeps full control.
+	if len(user.Groups) == 0 && len(syncer.DefaultGroups) > 0 {
+		user.Groups = append([]string{}, syncer.DefaultGroups...)
+	}
+
 	return &user
 }
 
