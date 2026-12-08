@@ -195,6 +195,7 @@ func (idp *LarkIdProvider) GetUserInfo(token *oauth2.Token) (*UserInfo, error) {
 
 	userInfo := UserInfo{
 		Id:          data.OpenId,
+		UnionId:     data.UnionId,
 		DisplayName: data.Name,
 		Username:    username,
 		Email:       email,
