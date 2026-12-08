@@ -499,6 +499,12 @@ func (p *LarkSyncerProvider) larkUserToOriginalUser(larkUser *LarkUser) *Origina
 		Lark:        larkUser.OpenId, // Link Lark provider account by open_id
 	}
 
+	// The same property the Lark sign-in writes, so a user who is synced before their first
+	// sign-in already carries the identity the application token attributes read.
+	if larkUser.UnionId != "" {
+		user.Properties["oauth_Lark_unionId"] = larkUser.UnionId
+	}
+
 	// TableColumns can override individual fields, e.g. map
 	// enterprise_email -> Email on tenants that only have an enterprise mailbox.
 	for _, tableColumn := range p.Syncer.TableColumns {
